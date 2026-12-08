@@ -281,6 +281,17 @@ impl App {
     }
 
     fn handle_alt_key(&mut self, key: AltKey) {
+        if key.divider_move().is_some() {
+            let moved = self.layout.as_mut().is_some_and(|layout| {
+                layout::nudge(layout, self.tray, &self.hidden, self.area, self.focus, key)
+            });
+            if moved {
+                self.selection = None;
+            } else {
+                self.write_focused(key.bytes());
+            }
+            return;
+        }
         let anchor = self.cursor_position();
         if let Some(target) = layout::neighbor(&self.areas, self.focus, key, anchor) {
             if self.hidden.contains(&target) {
