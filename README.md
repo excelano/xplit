@@ -83,7 +83,7 @@ Each pane keeps the last 10,000 lines that scrolled off its top. While a pane is
 
 ## Behavior to know about
 
-xplit reports mouse movement to programs only while a button is held, so a program that tracks the pointer as it hovers sees no hover events. The focused pane's window title and cursor shape are passed on to GNOME Terminal, and a bell in any pane rings it. Programs that ask for the cursor position or the terminal's identity get an answer from their own pane, which reports itself as a plain VT100. Questions about colors and other settings still get no answer, and programs fall back to their defaults.
+xplit reports mouse movement to programs only while a button is held, so a program that tracks the pointer as it hovers sees no hover events. The focused pane's window title and cursor shape are passed on to GNOME Terminal, and a bell in any pane rings it. Programs that ask for the cursor position or the terminal's identity get an answer from their own pane, which reports itself as a plain VT100. Programs that ask which terminfo capabilities the terminal has, as Neovim does to decide whether to copy with OSC 52, are told it can copy that way and that it has no other capability they ask about. Questions about colors and other settings still get no answer, and programs fall back to their defaults.
 
 ## License
 

@@ -18,6 +18,7 @@ use crate::Event;
 use crate::clipboard::{self, Target};
 use crate::control;
 use crate::mouse::Mouse;
+use crate::termcap;
 
 const SCROLLBACK_LINES: usize = 10_000;
 const WHEEL_LINES: u8 = 3;
@@ -220,15 +221,25 @@ impl Pane {
         let thread_writes = writes.clone();
         thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
+            let mut queries = termcap::Queries::default();
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let replies = {
+                        let output = &buf[..n];
+                        let mut replies = Vec::new();
+                        {
                             let mut parser = thread_parser.lock().unwrap();
-                            parser.process(&buf[..n]);
-                            std::mem::take(&mut parser.callbacks_mut().replies)
-                        };
+                            let mut parsed = 0;
+                            for (end, answer) in queries.scan(output) {
+                                parser.process(&output[parsed..end]);
+                                replies.append(&mut parser.callbacks_mut().replies);
+                                replies.extend(answer);
+                                parsed = end;
+                            }
+                            parser.process(&output[parsed..]);
+                            replies.append(&mut parser.callbacks_mut().replies);
+                        }
                         if !replies.is_empty() {
                             let _ = thread_writes.send(replies);
                         }

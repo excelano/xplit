@@ -8,6 +8,7 @@ mod layout;
 mod mouse;
 mod pane;
 mod selection;
+mod termcap;
 mod terminal;
 
 use std::env;
