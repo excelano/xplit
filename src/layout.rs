@@ -10,6 +10,9 @@ use crate::input::AltKey;
 const MIN_WIDTH: u16 = 10;
 const MIN_HEIGHT: u16 = 3;
 const TRAY_ROWS: u16 = 5;
+const SCALE: u64 = 1 << 16;
+const HALF: u32 = 1 << 15;
+pub const NUDGE_CELLS: i32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Split {
@@ -19,14 +22,45 @@ pub enum Split {
 
 impl Split {
     pub fn halves(self, area: Rect) -> [Rect; 3] {
-        let constraints = [
-            Constraint::Fill(1),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ];
+        self.divide(area, HALF, (0, 0))
+    }
+
+    // Splits area at ratio (a share of SCALE given to the first half), keeping
+    // each half at least its minimum when the area has room for both.
+    fn divide(self, area: Rect, ratio: u32, mins: (u16, u16)) -> [Rect; 3] {
+        let total = self.length(area);
+        let available = total.saturating_sub(1);
+        let mut first = cells_at(ratio, available);
+        if available >= mins.0.saturating_add(mins.1) {
+            first = first.clamp(mins.0, available - mins.1);
+        }
+        let divider = total.min(1);
+        let second = total - first - divider;
         match self {
-            Split::SideBySide => Layout::horizontal(constraints).areas(area),
-            Split::Stacked => Layout::vertical(constraints).areas(area),
+            Split::SideBySide => [
+                Rect::new(area.x, area.y, first, area.height),
+                Rect::new(area.x + first, area.y, divider, area.height),
+                Rect::new(area.x + first + divider, area.y, second, area.height),
+            ],
+            Split::Stacked => [
+                Rect::new(area.x, area.y, area.width, first),
+                Rect::new(area.x, area.y + first, area.width, divider),
+                Rect::new(area.x, area.y + first + divider, area.width, second),
+            ],
+        }
+    }
+
+    fn length(self, area: Rect) -> u16 {
+        match self {
+            Split::SideBySide => area.width,
+            Split::Stacked => area.height,
+        }
+    }
+
+    fn min_cells(self) -> u16 {
+        match self {
+            Split::SideBySide => MIN_WIDTH,
+            Split::Stacked => MIN_HEIGHT,
         }
     }
 
@@ -70,9 +104,17 @@ pub enum Node {
     Pane(usize),
     Split {
         split: Split,
+        ratio: u32,
         first: Box<Node>,
         second: Box<Node>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nudged {
+    Missing,
+    Pending,
+    Moved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +169,7 @@ impl Node {
     fn collect(&self, area: Rect, hidden: &[usize], areas: &mut Areas) {
         let Node::Split {
             split,
+            ratio,
             first,
             second,
         } = self
@@ -138,7 +181,8 @@ impl Node {
         };
         match (first.is_hidden(hidden), second.is_hidden(hidden)) {
             (false, false) => {
-                let [first_area, divider, second_area] = split.halves(area);
+                let mins = (first.min_size(*split), second.min_size(*split));
+                let [first_area, divider, second_area] = split.divide(area, *ratio, mins);
                 first.collect(first_area, hidden, areas);
                 areas.dividers.push((*split, divider));
                 second.collect(second_area, hidden, areas);
@@ -185,6 +229,7 @@ impl Node {
             Node::Pane(id) if *id == target => {
                 *self = Node::Split {
                     split,
+                    ratio: HALF,
                     first: Box::new(Node::Pane(target)),
                     second: Box::new(Node::Pane(new)),
                 };
@@ -197,17 +242,87 @@ impl Node {
         }
     }
 
+    // The fewest cells this subtree needs along split's direction.
+    fn min_size(&self, split: Split) -> u16 {
+        match self {
+            Node::Pane(_) => split.min_cells(),
+            Node::Split {
+                split: own,
+                first,
+                second,
+                ..
+            } => {
+                let (first, second) = (first.min_size(split), second.min_size(split));
+                if *own == split {
+                    first.saturating_add(1).saturating_add(second)
+                } else {
+                    first.max(second)
+                }
+            }
+        }
+    }
+
+    // Moves the divider of the innermost visible split along split's direction
+    // that holds target, by delta cells.
+    pub fn nudge(
+        &mut self,
+        target: usize,
+        split: Split,
+        delta: i32,
+        area: Rect,
+        hidden: &[usize],
+    ) -> Nudged {
+        let Node::Split {
+            split: own,
+            ratio,
+            first,
+            second,
+        } = self
+        else {
+            return match self {
+                Node::Pane(id) if *id == target => Nudged::Pending,
+                _ => Nudged::Missing,
+            };
+        };
+        match (first.is_hidden(hidden), second.is_hidden(hidden)) {
+            (true, true) => Nudged::Missing,
+            (true, false) => second.nudge(target, split, delta, own.peel(area, true).1, hidden),
+            (false, true) => first.nudge(target, split, delta, own.peel(area, false).1, hidden),
+            (false, false) => {
+                let mins = (first.min_size(*own), second.min_size(*own));
+                let [first_area, _, second_area] = own.divide(area, *ratio, mins);
+                let found = match first.nudge(target, split, delta, first_area, hidden) {
+                    Nudged::Missing => second.nudge(target, split, delta, second_area, hidden),
+                    found => found,
+                };
+                if found != Nudged::Pending || *own != split {
+                    return found;
+                }
+                let available = own.length(area).saturating_sub(1);
+                if available >= mins.0.saturating_add(mins.1) {
+                    let current = i32::from(own.length(first_area));
+                    let wanted =
+                        (current + delta).clamp(i32::from(mins.0), i32::from(available - mins.1));
+                    *ratio = ratio_for(u16::try_from(wanted).unwrap_or(0), available);
+                }
+                Nudged::Moved
+            }
+        }
+    }
+
     pub fn without(self, target: usize) -> Option<Node> {
         match self {
             Node::Pane(id) if id == target => None,
             Node::Pane(_) => Some(self),
             Node::Split {
                 split,
+                ratio,
                 first,
                 second,
             } => match (first.without(target), second.without(target)) {
                 (Some(first), Some(second)) => Some(Node::Split {
                     split,
+                    ratio,
                     first: Box::new(first),
                     second: Box::new(second),
                 }),
@@ -215,6 +330,44 @@ impl Node {
                 (None, None) => None,
             },
         }
+    }
+}
+
+fn cells_at(ratio: u32, available: u16) -> u16 {
+    let cells = (u64::from(available) * u64::from(ratio) + SCALE / 2) / SCALE;
+    u16::try_from(cells).unwrap_or(available).min(available)
+}
+
+fn ratio_for(cells: u16, available: u16) -> u32 {
+    if available == 0 {
+        return HALF;
+    }
+    let ratio = (u64::from(cells) * SCALE + u64::from(available) / 2) / u64::from(available);
+    u32::try_from(ratio.min(SCALE)).unwrap_or(HALF)
+}
+
+// Moves the divider beside target that runs across key's direction, and says
+// whether the layout had one to move.
+pub fn nudge(
+    layout: &mut Node,
+    tray: Option<usize>,
+    hidden: &[usize],
+    area: Rect,
+    target: usize,
+    key: AltKey,
+) -> bool {
+    let Some((split, delta)) = key.divider_move() else {
+        return false;
+    };
+    let main = main_area(tray, hidden, area);
+    layout.nudge(target, split, delta, main, hidden) == Nudged::Moved
+}
+
+fn main_area(tray: Option<usize>, hidden: &[usize], area: Rect) -> Rect {
+    match tray {
+        Some(tray) if hidden.contains(&tray) => Split::Stacked.peel(area, false).1,
+        Some(_) => tray_halves(area)[0],
+        None => area,
     }
 }
 
@@ -309,7 +462,7 @@ pub fn neighbor(areas: &Areas, from: usize, key: AltKey, anchor: Position) -> Op
             AltKey::Right => area.left().checked_sub(origin.right()),
             AltKey::Up => origin.top().checked_sub(area.bottom()),
             AltKey::Down => area.top().checked_sub(origin.bottom()),
-            AltKey::PageUp | AltKey::PageDown => None,
+            _ => None,
         }
     };
     let across = |area: Rect| -> (u16, u16, u16) {
@@ -472,6 +625,135 @@ mod tests {
         let folded = screen(Some(&layout), Some(7), &[7], Rect::new(0, 0, 81, 30));
         assert_eq!(folded.of(0), Some(Rect::new(0, 0, 40, 29)));
         assert_eq!(folded.slivers[0].area, Rect::new(0, 29, 81, 1));
+    }
+
+    #[test]
+    fn an_untouched_split_divides_as_it_always_has() {
+        let constraints = [
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ];
+        for length in 0..300 {
+            let wide = Rect::new(3, 2, length, 7);
+            assert_eq!(
+                Split::SideBySide.halves(wide),
+                Layout::horizontal(constraints).areas(wide),
+                "width {length}"
+            );
+            let tall = Rect::new(3, 2, 7, length);
+            assert_eq!(
+                Split::Stacked.halves(tall),
+                Layout::vertical(constraints).areas(tall),
+                "height {length}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ratio_comes_back_as_the_cells_it_was_made_from() {
+        for available in 1..2000 {
+            for cells in 0..=available {
+                assert_eq!(cells_at(ratio_for(cells, available), available), cells);
+            }
+        }
+    }
+
+    fn side_by_side() -> Node {
+        let mut layout = Node::Pane(0);
+        layout.split(0, Split::SideBySide, 1);
+        layout
+    }
+
+    #[test]
+    fn nudging_moves_the_divider_beside_the_pane() {
+        let area = Rect::new(0, 0, 81, 21);
+        let mut layout = side_by_side();
+        let nudge = |layout: &mut Node, target, delta| {
+            layout.nudge(target, Split::SideBySide, delta, area, &[])
+        };
+        assert_eq!(nudge(&mut layout, 0, 2), Nudged::Moved);
+        assert_eq!(layout.areas(area, &[]).of(0), Some(Rect::new(0, 0, 42, 21)));
+        assert_eq!(nudge(&mut layout, 1, -4), Nudged::Moved);
+        assert_eq!(layout.areas(area, &[]).of(0), Some(Rect::new(0, 0, 38, 21)));
+        assert_eq!(
+            layout.areas(area, &[]).of(1),
+            Some(Rect::new(39, 0, 42, 21))
+        );
+        assert_eq!(
+            layout.nudge(0, Split::Stacked, 2, area, &[]),
+            Nudged::Pending
+        );
+    }
+
+    #[test]
+    fn a_moved_divider_keeps_its_proportion_as_the_window_resizes() {
+        let mut layout = side_by_side();
+        for _ in 0..10 {
+            layout.nudge(0, Split::SideBySide, 2, Rect::new(0, 0, 81, 21), &[]);
+        }
+        assert_eq!(
+            layout.areas(Rect::new(0, 0, 81, 21), &[]).of(0),
+            Some(Rect::new(0, 0, 60, 21))
+        );
+        assert_eq!(
+            layout.areas(Rect::new(0, 0, 161, 21), &[]).of(0),
+            Some(Rect::new(0, 0, 120, 21))
+        );
+    }
+
+    #[test]
+    fn nudging_stops_at_the_smallest_usable_pane() {
+        let area = Rect::new(0, 0, 81, 21);
+        let mut layout = side_by_side();
+        layout.split(1, Split::SideBySide, 2);
+        for _ in 0..40 {
+            layout.nudge(0, Split::SideBySide, 2, area, &[]);
+        }
+        let areas = layout.areas(area, &[]);
+        assert_eq!(areas.of(1).map(|area| area.width), Some(MIN_WIDTH));
+        assert_eq!(areas.of(2).map(|area| area.width), Some(MIN_WIDTH));
+        assert_eq!(areas.of(0), Some(Rect::new(0, 0, 59, 21)));
+    }
+
+    #[test]
+    fn nudging_picks_the_innermost_split_of_the_right_direction() {
+        let area = Rect::new(0, 0, 81, 21);
+        let mut layout = quad();
+        assert_eq!(
+            layout.nudge(3, Split::Stacked, -2, area, &[]),
+            Nudged::Moved
+        );
+        let areas = layout.areas(area, &[]);
+        assert_eq!(areas.of(1), Some(Rect::new(41, 0, 40, 8)));
+        assert_eq!(areas.of(0), Some(Rect::new(0, 0, 40, 10)));
+        assert_eq!(
+            layout.nudge(3, Split::SideBySide, 2, area, &[]),
+            Nudged::Moved
+        );
+        assert_eq!(
+            layout.areas(area, &[]).of(3),
+            Some(Rect::new(43, 9, 38, 12))
+        );
+    }
+
+    #[test]
+    fn a_folded_split_has_no_divider_to_move() {
+        let area = Rect::new(0, 0, 81, 21);
+        let mut layout = side_by_side();
+        assert_eq!(
+            layout.nudge(0, Split::SideBySide, 2, area, &[1]),
+            Nudged::Pending
+        );
+        assert_eq!(layout.areas(area, &[]).of(0), Some(Rect::new(0, 0, 40, 21)));
+        assert!(!nudge(
+            &mut Node::Pane(0),
+            None,
+            &[],
+            area,
+            0,
+            AltKey::ShiftRight
+        ));
     }
 
     #[test]

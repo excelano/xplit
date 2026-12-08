@@ -63,8 +63,9 @@ To have a window that starts in xplit without changing every terminal, give GNOM
 |---------------------------|-------------------------------------------------|
 | Alt+arrow                 | focus the next pane in that direction, or bring back a hidden one |
 | Alt+PageUp / Alt+PageDown | scroll the focused pane back or forward a page  |
+| Alt+Shift+arrow           | move the divider beside the focused pane two cells that way |
 
-Alt+arrow moves to the nearest pane on that side, and where several panes border it, to the one level with the cursor. When there is no pane in that direction, the key goes to the program in the focused pane, so Alt+arrows still reach the shell whenever they have nowhere to move. Every other key goes to the focused pane unchanged, including Ctrl+C, Ctrl+Z, Esc and bracketed paste. Only the focused pane shows a cursor.
+Alt+arrow moves to the nearest pane on that side, and where several panes border it, to the one level with the cursor. When there is no pane in that direction, the key goes to the program in the focused pane, so Alt+arrows still reach the shell whenever they have nowhere to move. Alt+Shift+Left and Alt+Shift+Right move the nearest divider between side-by-side panes that borders the focused pane, and Alt+Shift+Up and Alt+Shift+Down the nearest one between stacked panes; a divider stops where a pane would become too small to use, and keeps its proportion when the window resizes. When there is no such divider, the key goes to the program in the focused pane. Every other key goes to the focused pane unchanged, including Ctrl+C, Ctrl+Z, Esc and bracketed paste. Only the focused pane shows a cursor.
 
 ## Mouse and copying
 

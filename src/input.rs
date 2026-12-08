@@ -1,6 +1,7 @@
 // Author: David M. Anderson
 // Built with AI assistance (Claude, Anthropic)
 
+use crate::layout::{NUDGE_CELLS, Split};
 use crate::mouse::{self, Mouse, Parse};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,16 +12,24 @@ pub enum AltKey {
     Left,
     PageUp,
     PageDown,
+    ShiftUp,
+    ShiftDown,
+    ShiftRight,
+    ShiftLeft,
 }
 
 impl AltKey {
-    const ALL: [AltKey; 6] = [
+    const ALL: [AltKey; 10] = [
         AltKey::Up,
         AltKey::Down,
         AltKey::Right,
         AltKey::Left,
         AltKey::PageUp,
         AltKey::PageDown,
+        AltKey::ShiftUp,
+        AltKey::ShiftDown,
+        AltKey::ShiftRight,
+        AltKey::ShiftLeft,
     ];
 
     pub fn bytes(self) -> &'static [u8] {
@@ -31,6 +40,22 @@ impl AltKey {
             AltKey::Left => b"\x1b[1;3D",
             AltKey::PageUp => b"\x1b[5;3~",
             AltKey::PageDown => b"\x1b[6;3~",
+            AltKey::ShiftUp => b"\x1b[1;4A",
+            AltKey::ShiftDown => b"\x1b[1;4B",
+            AltKey::ShiftRight => b"\x1b[1;4C",
+            AltKey::ShiftLeft => b"\x1b[1;4D",
+        }
+    }
+
+    // Alt+Shift+arrow moves a divider: left and right move the divider between
+    // side-by-side panes, up and down the one between stacked panes.
+    pub fn divider_move(self) -> Option<(Split, i32)> {
+        match self {
+            AltKey::ShiftLeft => Some((Split::SideBySide, -NUDGE_CELLS)),
+            AltKey::ShiftRight => Some((Split::SideBySide, NUDGE_CELLS)),
+            AltKey::ShiftUp => Some((Split::Stacked, -NUDGE_CELLS)),
+            AltKey::ShiftDown => Some((Split::Stacked, NUDGE_CELLS)),
+            _ => None,
         }
     }
 }
