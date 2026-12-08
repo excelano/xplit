@@ -494,6 +494,13 @@ impl App {
         let mut title = None;
         let mut cursor_shape = 0;
         let mut bell = false;
+        let mut copy = None;
+        for pane in panes.iter_mut() {
+            let requested = pane.parser().callbacks_mut().copy.take();
+            if pane.id == *focus && requested.is_some() {
+                copy = requested;
+            }
+        }
 
         terminal.draw(|frame| {
             let areas = layout::screen(layout.as_ref(), *tray, hidden, frame.area());
@@ -584,6 +591,11 @@ impl App {
         }
         if bell {
             outward.push(BEL);
+        }
+        if let Some((targets, text)) = copy {
+            for target in targets {
+                clipboard::copy(text.clone(), target);
+            }
         }
         if !outward.is_empty() {
             let backend = self.terminal.backend_mut();

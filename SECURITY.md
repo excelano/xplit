@@ -18,6 +18,8 @@ When `$XDG_RUNTIME_DIR` is set, xplit listens on a Unix control socket there, `x
 
 Copying and pasting run `wl-copy` and `wl-paste` under Wayland, or `xclip` under X11, passing the selected text to them on standard input.
 
+A program in the focused pane can put text on the clipboard or the primary selection by printing an OSC 52 sequence, including a program on a remote machine reached over ssh from that pane. xplit passes such text to the same programs, up to 1 MB, and never lets a program read the clipboard back this way.
+
 ## What xplit stores
 
 xplit stores nothing. There is no config file, no history, no cache, no telemetry, and no remote logging. When the last shell exits, xplit restores the terminal and exits.
