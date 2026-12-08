@@ -22,6 +22,10 @@ use crate::mouse::Mouse;
 const SCROLLBACK_LINES: usize = 10_000;
 const WHEEL_LINES: u8 = 3;
 const MAX_COPY_BYTES: usize = 1 << 20;
+// What tmux and screen answer: a VT100 with advanced video.
+const PRIMARY_ATTRIBUTES: &[u8] = b"\x1b[?1;2c";
+// A plain VT100 with no version, so nothing mistakes a pane for a particular terminal.
+const SECONDARY_ATTRIBUTES: &[u8] = b"\x1b[>0;0;0c";
 
 pub type Parser = vt100::Parser<Callbacks>;
 
@@ -31,6 +35,7 @@ pub struct Callbacks {
     pub cursor_shape: u16,
     pub bell: bool,
     pub copy: Option<(Vec<Target>, String)>,
+    pub replies: Vec<u8>,
 }
 
 impl vt100::Callbacks for Callbacks {
@@ -58,18 +63,30 @@ impl vt100::Callbacks for Callbacks {
 
     fn unhandled_csi(
         &mut self,
-        _: &mut vt100::Screen,
+        screen: &mut vt100::Screen,
         first: Option<u8>,
         _: Option<u8>,
         params: &[&[u16]],
         command: char,
     ) {
-        if first == Some(b' ') && command == 'q' {
-            self.cursor_shape = params
-                .first()
-                .and_then(|param| param.first())
-                .copied()
-                .unwrap_or(0);
+        let param = params
+            .first()
+            .and_then(|param| param.first())
+            .copied()
+            .unwrap_or(0);
+        match (first, command) {
+            (Some(b' '), 'q') => self.cursor_shape = param,
+            (None, 'n') if param == 5 => self.replies.extend_from_slice(b"\x1b[0n"),
+            (None, 'n') if param == 6 => {
+                let (row, col) = screen.cursor_position();
+                self.replies
+                    .extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
+            }
+            (None, 'c') if param == 0 => self.replies.extend_from_slice(PRIMARY_ATTRIBUTES),
+            (Some(b'>'), 'c') if param == 0 => {
+                self.replies.extend_from_slice(SECONDARY_ATTRIBUTES);
+            }
+            _ => {}
         }
     }
 }
@@ -200,13 +217,21 @@ impl Pane {
 
         let thread_parser = Arc::clone(&parser);
         let thread_output = Arc::clone(&output);
+        let thread_writes = writes.clone();
         thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        thread_parser.lock().unwrap().process(&buf[..n]);
+                        let replies = {
+                            let mut parser = thread_parser.lock().unwrap();
+                            parser.process(&buf[..n]);
+                            std::mem::take(&mut parser.callbacks_mut().replies)
+                        };
+                        if !replies.is_empty() {
+                            let _ = thread_writes.send(replies);
+                        }
                         thread_output.fetch_add(1, Ordering::Release);
                         if !redraw_requested.swap(true, Ordering::AcqRel) {
                             let _ = events.send(Event::Redraw);
@@ -418,6 +443,16 @@ mod tests {
 
         parser.process(b"\x1b[ q");
         assert_eq!(parser.callbacks().cursor_shape, 0);
+    }
+
+    #[test]
+    fn queries_are_answered_from_the_pane_screen() {
+        let mut parser = Parser::new_with_callbacks(4, 20, 0, Callbacks::default());
+        parser.process(b"ab\r\ncd\x1b[6n\x1b[5n\x1b[c\x1b[0c\x1b[>c\x1b[?6n");
+        assert_eq!(
+            parser.callbacks().replies,
+            b"\x1b[2;3R\x1b[0n\x1b[?1;2c\x1b[?1;2c\x1b[>0;0;0c".to_vec()
+        );
     }
 
     #[test]
