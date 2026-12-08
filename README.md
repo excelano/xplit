@@ -72,6 +72,8 @@ xplit handles the mouse itself, so a selection stays inside the pane it started 
 
 Clicking a pane focuses it. The wheel scrolls the pane under the mouse through its scrollback, and in a full-screen program without mouse support it sends arrow keys, so less and man scroll with it. Programs that ask for the mouse, such as htop and vim with `mouse=a`, receive clicks, drags and the wheel at the right place in their pane. To select text in one of those, hold Ctrl while dragging. Shift+drag still makes GNOME Terminal's own selection, which runs across both panes.
 
+A program in the focused pane can also copy by itself with OSC 52, as Neovim over ssh, Helix and tmux with `set-clipboard on` do, and xplit puts the text on the clipboard (or the primary selection, when the program asks for that). Copies up to 1 MB are taken; programs cannot read the clipboard back this way.
+
 Copying and pasting go through `wl-copy` and `wl-paste` under Wayland and `xclip` under X11, from the `wl-clipboard` and `xclip` packages. Without them, or in a session with neither display (such as over ssh), selecting still works and copying does nothing.
 
 ## Scrollback

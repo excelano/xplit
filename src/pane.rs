@@ -15,11 +15,13 @@ use anyhow::{Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Event;
+use crate::clipboard::{self, Target};
 use crate::control;
 use crate::mouse::Mouse;
 
 const SCROLLBACK_LINES: usize = 10_000;
 const WHEEL_LINES: u8 = 3;
+const MAX_COPY_BYTES: usize = 1 << 20;
 
 pub type Parser = vt100::Parser<Callbacks>;
 
@@ -28,6 +30,7 @@ pub struct Callbacks {
     pub title: Option<String>,
     pub cursor_shape: u16,
     pub bell: bool,
+    pub copy: Option<(Vec<Target>, String)>,
 }
 
 impl vt100::Callbacks for Callbacks {
@@ -38,6 +41,19 @@ impl vt100::Callbacks for Callbacks {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         let title = String::from_utf8_lossy(title);
         self.title = Some(title.chars().filter(|c| !c.is_control()).collect());
+    }
+
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, ty: &[u8], data: &[u8]) {
+        let Some(bytes) = clipboard::decode_base64(data) else {
+            return;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_COPY_BYTES {
+            return;
+        }
+        self.copy = Some((
+            clipboard::osc52_targets(ty),
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ));
     }
 
     fn unhandled_csi(
