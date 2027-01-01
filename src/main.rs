@@ -46,7 +46,7 @@ const CTRL_C: u8 = 0x03;
 const BEL: u8 = 0x07;
 const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 const INSIDE_ONLY: &str = "only works inside xplit";
-const USAGE: &str = "usage: xplit [down | solo | tray] [command [args...]]\n       xplit hide | focus\n       xplit -- command [args...]";
+const USAGE: &str = "usage: xplit [down | solo | tray] [command [args...]]\n       xplit hide | focus | --help | --version\n       xplit -- command [args...]";
 
 pub enum Event {
     Input(Vec<u8>),
@@ -620,13 +620,24 @@ impl App {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if let [arg] = args.as_slice()
-        && (arg == "-h" || arg == "--help")
-    {
-        println!("{USAGE}");
-        return ExitCode::SUCCESS;
+    match args.first().map(String::as_str) {
+        Some("-h" | "--help") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some("-V" | "--version") => {
+            println!("xplit {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let Some((verb, command)) = control::parse_args(&args) else {
+        if let Some(option) = args
+            .first()
+            .filter(|arg| arg.starts_with('-') && *arg != "--")
+        {
+            eprintln!("xplit: unknown option {option}");
+        }
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
